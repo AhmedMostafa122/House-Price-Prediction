@@ -1,0 +1,270 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+df = pd.read_csv("data/house_prices.csv")
+print("Shape:", df.shape)
+display(df.head())
+print("Info:")
+df.info()
+display(df.describe(include='all'))
+
+missing_percentages = df.isna().mean().sort_values(ascending=False) * 100
+print("Missing percentages:")
+print(missing_percentages)
+
+
+# Clean price for EDA
+def parse_amount_eda(x):
+    if not isinstance(x, str): return None
+    x = x.strip().lower()
+    try:
+        if "lac" in x: return float(x.replace("lac", "").strip()) * 1e5
+        if "cr" in x: return float(x.replace("cr", "").strip()) * 1e7
+        return float(x.replace(",", ""))
+    except ValueError:
+        return None
+
+df_eda = df.copy()
+df_eda["price_clean"] = df_eda["Amount(in rupees)"].apply(parse_amount_eda)
+df_eda = df_eda.dropna(subset=["price_clean"])
+
+# 1. Distribution of the target price (log scale)
+plt.figure(figsize=(8,5))
+sns.histplot(df_eda["price_clean"], log_scale=True, kde=True)
+plt.title("Price distribution (log scale)")
+plt.show()
+
+# Clean Carpet Area for EDA
+def clean_area_eda(val):
+    if not isinstance(val, str): return np.nan
+    val = val.lower().strip()
+    try:
+        num = float(''.join(c for c in val if c.isdigit() or c == '.'))
+        if 'sqm' in val or 'sq m' in val: return num * 10.764
+        return num
+    except:
+        return np.nan
+
+df_eda["carpet_area_sqft"] = df_eda["Carpet Area"].apply(clean_area_eda)
+
+# 2. Price vs. carpet area
+plt.figure(figsize=(8,5))
+sns.scatterplot(data=df_eda, x="carpet_area_sqft", y="price_clean", alpha=0.5)
+plt.title("Price vs Carpet Area")
+plt.xscale('log')
+plt.yscale('log')
+plt.show()
+
+# 3. Average price by top-15 locations
+plt.figure(figsize=(10,6))
+top_15_loc = df_eda['location'].value_counts().nlargest(15).index
+df_top_loc = df_eda[df_eda['location'].isin(top_15_loc)]
+sns.barplot(data=df_top_loc, x='location', y='price_clean', estimator=np.mean)
+plt.title("Average Price by Top 15 Locations")
+plt.xticks(rotation=45, ha='right')
+plt.show()
+
+# 4. Price by furnishing status
+plt.figure(figsize=(8,5))
+sns.boxplot(data=df_eda, x="Furnishing", y="price_clean")
+plt.title("Price by Furnishing Status")
+plt.yscale('log')
+plt.show()
+
+# 5. Price by number of bathrooms
+plt.figure(figsize=(8,5))
+sns.boxplot(data=df_eda, x="Bathroom", y="price_clean")
+plt.title("Price by Number of Bathrooms")
+plt.yscale('log')
+plt.show()
+
+
+# 1. Parse Price
+def parse_amount(x):
+    if not isinstance(x, str): return None
+    x = x.strip().lower()
+    try:
+        if "lac" in x: return float(x.replace("lac", "").strip()) * 1e5
+        if "cr" in x: return float(x.replace("cr", "").strip()) * 1e7
+        return float(x.replace(",", ""))
+    except ValueError:
+        return None
+
+df["price_clean"] = df["Amount(in rupees)"].apply(parse_amount)
+df = df.dropna(subset=["price_clean"])
+
+# 2. Extract Areas
+def parse_area(x):
+    if not isinstance(x, str): return np.nan
+    x = x.lower().strip()
+    try:
+        num = float(''.join(c for c in x if c.isdigit() or c == '.'))
+        if 'sqm' in x or 'sq.m' in x:
+            return num * 10.764
+        return num
+    except:
+        return np.nan
+
+df["carpet_area_sqft"] = df["Carpet Area"].apply(parse_area)
+df["super_area_sqft"] = df["Super Area"].apply(parse_area)
+
+# Fill missing carpet with super area if available
+df["carpet_area_sqft"] = df["carpet_area_sqft"].fillna(df["super_area_sqft"])
+
+# 3. Floor Number
+def parse_floor(x):
+    if not isinstance(x, str): return np.nan
+    x = x.lower().strip()
+    if 'ground' in x: return 0
+    if 'basement' in x: return -1
+    try:
+        return float(x.split(' out of ')[0])
+    except:
+        return np.nan
+
+df["floor_num"] = df["Floor"].apply(parse_floor)
+
+# 4. Bathroom / Balcony / Car Parking
+df["bathroom"] = pd.to_numeric(df["Bathroom"], errors='coerce')
+df["balcony"] = pd.to_numeric(df["Balcony"], errors='coerce')
+df["car_parking"] = pd.to_numeric(df["Car Parking"], errors='coerce')
+
+# 5. High-cardinality categoricals
+def group_rare(df_col, top_n=50):
+    counts = df_col.value_counts()
+    top_categories = counts.nlargest(top_n).index
+    return df_col.apply(lambda x: x if x in top_categories else "other")
+
+df["location_grouped"] = group_rare(df["location"], top_n=50)
+df["society_grouped"] = group_rare(df["Society"], top_n=50)
+
+# 6. Drop useless columns
+useless_cols = ["Index", "Title", "Description", "Dimensions", "Plot Area", "Amount(in rupees)", "Price (in rupees)", "Carpet Area", "Super Area", "Floor", "Bathroom", "Balcony", "Car Parking", "location", "Society"]
+df = df.drop(columns=[c for c in useless_cols if c in df.columns], errors='ignore')
+
+# 7. Remove outliers
+if "carpet_area_sqft" in df.columns and not df["carpet_area_sqft"].isna().all():
+    df["price_per_sqft"] = df["price_clean"] / df["carpet_area_sqft"]
+    p1 = df["price_per_sqft"].quantile(0.01)
+    p99 = df["price_per_sqft"].quantile(0.99)
+    df = df[(df["price_per_sqft"] >= p1) & (df["price_per_sqft"] <= p99)]
+    df = df.drop(columns=["price_per_sqft"])
+
+
+from sklearn.model_selection import train_test_split
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
+from sklearn.linear_model import LinearRegression
+
+numeric_features = ["carpet_area_sqft", "floor_num", "bathroom", "balcony"]
+categorical_features = ["location_grouped", "Furnishing", "Transaction", "Ownership", "facing"]
+
+# Some records might be missing the features
+for c in numeric_features + categorical_features:
+    if c not in df.columns:
+        df[c] = np.nan
+
+preprocessor = ColumnTransformer([
+    ("num", Pipeline([
+        ("impute", SimpleImputer(strategy="median")),
+        ("scale", StandardScaler())
+    ]), numeric_features),
+    ("cat", Pipeline([
+        ("impute", SimpleImputer(strategy="most_frequent")),
+        ("onehot", OneHotEncoder(handle_unknown="ignore"))
+    ]), categorical_features),
+])
+
+# Ensure no completely missing target
+df = df.dropna(subset=["price_clean", "carpet_area_sqft"])
+
+X = df[numeric_features + categorical_features]
+y = df["price_clean"]
+
+# Log transform target to handle skew
+y_log = np.log1p(y)
+
+X_train, X_test, y_train, y_test = train_test_split(X, y_log, test_size=0.2, random_state=42)
+
+# Linear Regression
+model_lr = Pipeline([
+    ("prep", preprocessor),
+    ("reg", LinearRegression())
+])
+model_lr.fit(X_train, y_train)
+
+# Random Forest
+model_rf = Pipeline([
+    ("prep", preprocessor),
+    ("reg", RandomForestRegressor(n_estimators=100, random_state=42))
+])
+model_rf.fit(X_train, y_train)
+
+# Gradient Boosting
+model_gb = Pipeline([
+    ("prep", preprocessor),
+    ("reg", GradientBoostingRegressor(n_estimators=100, random_state=42))
+])
+model_gb.fit(X_train, y_train)
+
+
+from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
+
+def eval_model(model, name):
+    pred_log = model.predict(X_test)
+    
+    # Invert log transform
+    pred = np.expm1(pred_log)
+    y_test_real = np.expm1(y_test)
+    
+    mae = mean_absolute_error(y_test_real, pred)
+    rmse = root_mean_squared_error(y_test_real, pred)
+    r2 = r2_score(y_test_real, pred)
+    
+    print(f"--- {name} ---")
+    print(f"MAE : {mae:,.2f}")
+    print(f"RMSE: {rmse:,.2f}")
+    print(f"R²  : {r2:.4f}
+")
+    return y_test_real, pred
+
+_, _ = eval_model(model_lr, "Linear Regression")
+y_actual, y_pred_rf = eval_model(model_rf, "Random Forest")
+_, _ = eval_model(model_gb, "Gradient Boosting")
+
+# Predicted vs. Actual scatter plot for best model (Random Forest)
+plt.figure(figsize=(8,6))
+plt.scatter(y_actual, y_pred_rf, alpha=0.5)
+plt.plot([y_actual.min(), y_actual.max()], [y_actual.min(), y_actual.max()], 'r--')
+plt.title("Predicted vs Actual Price (Random Forest)")
+plt.xlabel("Actual Price")
+plt.ylabel("Predicted Price")
+plt.xscale('log')
+plt.yscale('log')
+plt.show()
+
+
+import joblib
+import json
+import os
+
+os.makedirs("../backend/models", exist_ok=True)
+joblib.dump(model_rf, "../backend/models/house_price.pkl")
+
+# Sanity check
+loaded = joblib.load("../backend/models/house_price.pkl")
+sample = X_test.iloc[[0]]
+print("Reloaded prediction (log scale):", loaded.predict(sample))
+print("Reloaded prediction (real scale):", np.expm1(loaded.predict(sample))[0])
+
+# Export locations
+locations = sorted([loc for loc in df["location_grouped"].unique().tolist() if pd.notna(loc)])
+with open("locations.json", "w") as f:
+    json.dump(locations, f)
+print("Saved locations.json")
+

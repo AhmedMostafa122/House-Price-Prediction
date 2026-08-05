@@ -1,0 +1,8 @@
+.venv/
+node_modules/
+__pycache__/
+*.pkl
+_temp_setup_files/
+mingit/
+MinGit.zip
+push_to_github.py
